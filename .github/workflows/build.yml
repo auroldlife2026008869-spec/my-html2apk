@@ -1,4 +1,4 @@
-name: Build HTML2APK Universal
+name: Build HTML2APK Final
 
 on:
   push:
@@ -34,7 +34,7 @@ jobs:
               else: shutil.copy2(s, d)
           "
 
-      - name: Fix EngineManager for All Phones
+      - name: Fix EngineManager android.jar Extraction
         run: |
           cat << 'EOF' > app/src/main/java/com/html2apk/builder/engine/EngineManager.kt
           package com.html2apk.builder.engine
@@ -87,14 +87,30 @@ jobs:
                       }
 
                       engineDir.mkdirs()
-                      extractAsset("engine/android.jar", androidJar)
-                      extractAsset("engine/template.dex", templateDex)
-                      extractAsset("engine/AndroidManifest.tpl.xml", manifestTpl)
+                      extractAssetIfNotValid("engine/android.jar", androidJar, 100000L)
+                      extractAssetIfNotValid("engine/template.dex", templateDex, 1000L)
+                      extractAssetIfNotValid("engine/AndroidManifest.tpl.xml", manifestTpl, 100L)
 
                       return canRun(aapt2)
                   } catch (e: Exception) {
                       Log.e("EngineManager", "Init error", e)
                       return false
+                  }
+              }
+
+              private fun extractAssetIfNotValid(path: String, dest: File, minBytes: Long) {
+                  if (dest.exists() && dest.length() >= minBytes) return
+                  try {
+                      dest.delete()
+                      ctx.assets.open(path).use { input ->
+                          dest.outputStream().buffered().use { output ->
+                              input.copyTo(output)
+                              output.flush()
+                          }
+                      }
+                      dest.setReadable(true, false)
+                  } catch (e: Exception) {
+                      Log.e("EngineManager", "Failed to extract $path", e)
                   }
               }
 
@@ -106,12 +122,6 @@ jobs:
                   } catch (e: Exception) {
                       false
                   }
-              }
-
-              private fun extractAsset(path: String, dest: File) {
-                  try {
-                      ctx.assets.open(path).use { input -> dest.outputStream().use { input.copyTo(it) } }
-                  } catch (e: Exception) {}
               }
           }
           EOF
@@ -132,8 +142,8 @@ jobs:
               applicationId = "com.html2apk.builder"
               minSdk = 26
               targetSdk = 34
-              versionCode = 8
-              versionName = "1.2.0"
+              versionCode = 9
+              versionName = "1.3.0"
               ndk {
                 abiFilters += listOf("arm64-v8a")
               }
@@ -204,5 +214,5 @@ jobs:
       - name: Upload Output APK
         uses: actions/upload-artifact@v4
         with:
-          name: HTML2APK-Universal-App
+          name: HTML2APK-Final-App
           path: app/build/outputs/apk/debug/*.apk
