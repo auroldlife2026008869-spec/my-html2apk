@@ -34,34 +34,8 @@ jobs:
               else: shutil.copy2(s, d)
           "
 
-      - name: Apply Universal Android Fixes
+      - name: Fix EngineManager for All Phones
         run: |
-          python3 -c "
-          import os
-          p = 'app/src/main/AndroidManifest.xml'
-          if os.path.exists(p):
-              with open(p, 'r') as f: c = f.read()
-              if 'extractNativeLibs' not in c:
-                  c = c.replace('<application', '<application android:extractNativeLibs=\"true\" android:requestLegacyExternalStorage=\"true\"')
-                  with open(p, 'w') as f: f.write(c)
-
-          p2 = 'app/src/main/java/com/html2apk/builder/engine/BuildEngine.kt'
-          if os.path.exists(p2):
-              with open(p2, 'r') as f: c2 = f.read()
-              c2 = c2.replace('初始化构建引擎…', 'Initializing build engine...')
-              c2 = c2.replace('构建引擎初始化失败（aapt2 不可用）', 'Compiler engine failed to initialize')
-              c2 = c2.replace('拷贝 HTML 资源…', 'Copying HTML resources...')
-              c2 = c2.replace('生成配置与资源…', 'Generating manifest and configs...')
-              c2 = c2.replace('编译资源…', 'Compiling resources with aapt2...')
-              c2 = c2.replace('链接 APK…', 'Linking APK package...')
-              c2 = c2.replace('合并壳代码…', 'Merging shell runtime DEX...')
-              c2 = c2.replace('对齐优化…', 'Running 4-byte zipalign...')
-              c2 = c2.replace('签名…', 'Signing APK with keys...')
-              c2 = c2.replace('输出 APK…', 'Saving final APK to Downloads...')
-              c2 = c2.replace('构建完成', 'BUILD COMPLETE')
-              with open(p2, 'w') as f: f.write(c2)
-          "
-
           cat << 'EOF' > app/src/main/java/com/html2apk/builder/engine/EngineManager.kt
           package com.html2apk.builder.engine
 
@@ -84,40 +58,30 @@ jobs:
 
               fun ensureEngine(): Boolean {
                   try {
-                      if (aapt2.exists()) {
-                          aapt2.setReadable(true, false)
-                          aapt2.setExecutable(true, false)
-                          zipalign.setReadable(true, false)
-                          zipalign.setExecutable(true, false)
-                      }
-
-                      if (!aapt2.exists() || !testAapt(aapt2)) {
-                          val apkFile = File(ctx.applicationInfo.sourceDir)
+                      if (!aapt2.exists() || !canRun(aapt2)) {
                           val targetDir = ctx.codeCacheDir
                           targetDir.mkdirs()
-                          ZipFile(apkFile).use { zip ->
-                              val aaptEntry = zip.getEntry("lib/arm64-v8a/libaapt2.so") ?: zip.entries().asSequence().firstOrNull { it.name.endsWith("libaapt2.so") }
-                              if (aaptEntry != null) {
-                                  val dest = File(targetDir, "libaapt2.so")
-                                  zip.getInputStream(aaptEntry).use { input ->
-                                      dest.outputStream().use { output -> input.copyTo(output) }
+                          val apk = File(ctx.applicationInfo.sourceDir)
+                          if (apk.exists()) {
+                              ZipFile(apk).use { zip ->
+                                  for (entry in zip.entries()) {
+                                      if (entry.name.endsWith("libaapt2.so")) {
+                                          val f = File(targetDir, "libaapt2.so")
+                                          zip.getInputStream(entry).use { input -> f.outputStream().use { input.copyTo(it) } }
+                                          f.setReadable(true, false)
+                                          f.setExecutable(true, false)
+                                          try { Runtime.getRuntime().exec(arrayOf("chmod", "777", f.absolutePath)).waitFor() } catch (e: Exception) {}
+                                          aapt2 = f
+                                      }
+                                      if (entry.name.endsWith("libzipalign.so")) {
+                                          val f = File(targetDir, "libzipalign.so")
+                                          zip.getInputStream(entry).use { input -> f.outputStream().use { input.copyTo(it) } }
+                                          f.setReadable(true, false)
+                                          f.setExecutable(true, false)
+                                          try { Runtime.getRuntime().exec(arrayOf("chmod", "777", f.absolutePath)).waitFor() } catch (e: Exception) {}
+                                          zipalign = f
+                                      }
                                   }
-                                  dest.setReadable(true, false)
-                                  dest.setExecutable(true, false)
-                                  try { Runtime.getRuntime().exec(arrayOf("chmod", "755", dest.absolutePath)).waitFor() } catch (e: Exception) {}
-                                  aapt2 = dest
-                              }
-
-                              val zipEntry = zip.getEntry("lib/arm64-v8a/libzipalign.so") ?: zip.entries().asSequence().firstOrNull { it.name.endsWith("libzipalign.so") }
-                              if (zipEntry != null) {
-                                  val destZ = File(targetDir, "libzipalign.so")
-                                  zip.getInputStream(zipEntry).use { input ->
-                                      destZ.outputStream().use { output -> input.copyTo(output) }
-                                  }
-                                  destZ.setReadable(true, false)
-                                  destZ.setExecutable(true, false)
-                                  try { Runtime.getRuntime().exec(arrayOf("chmod", "755", destZ.absolutePath)).waitFor() } catch (e: Exception) {}
-                                  zipalign = destZ
                               }
                           }
                       }
@@ -127,16 +91,16 @@ jobs:
                       extractAsset("engine/template.dex", templateDex)
                       extractAsset("engine/AndroidManifest.tpl.xml", manifestTpl)
 
-                      return testAapt(aapt2)
+                      return canRun(aapt2)
                   } catch (e: Exception) {
-                      Log.e("EngineManager", "init failed", e)
+                      Log.e("EngineManager", "Init error", e)
                       return false
                   }
               }
 
-              private fun testAapt(bin: File): Boolean {
+              private fun canRun(f: File): Boolean {
                   return try {
-                      val p = ProcessBuilder(bin.absolutePath, "version").redirectErrorStream(true).start()
+                      val p = ProcessBuilder(f.absolutePath, "version").redirectErrorStream(true).start()
                       p.waitFor()
                       p.exitValue() == 0
                   } catch (e: Exception) {
@@ -144,10 +108,10 @@ jobs:
                   }
               }
 
-              private fun extractAsset(assetPath: String, dest: File) {
-                  ctx.assets.open(assetPath).use { input ->
-                      dest.outputStream().use { output -> input.copyTo(output) }
-                  }
+              private fun extractAsset(path: String, dest: File) {
+                  try {
+                      ctx.assets.open(path).use { input -> dest.outputStream().use { input.copyTo(it) } }
+                  } catch (e: Exception) {}
               }
           }
           EOF
