@@ -11,15 +11,36 @@ jobs:
       - name: Checkout Repo
         uses: actions/checkout@v4
 
-      - name: Extract Project Zip
+      - name: Extract Project Zip Safely
         run: |
-          unzip -o *.zip
-          for d in */ ; do
-            if [ -d "${d}app" ]; then
-              cp -r "$d"* .
-              break
-            fi
-          done
+          python3 -c "
+          import zipfile, os, shutil, glob
+
+          zip_files = glob.glob('*.zip')
+          print('Zip found:', zip_files)
+          for z in zip_files:
+              with zipfile.ZipFile(z, 'r') as zip_ref:
+                  zip_ref.extractall('extracted')
+
+          target_dir = 'extracted'
+          for root, dirs, files in os.walk('extracted'):
+              if 'settings.gradle.kts' in files or 'gradlew' in files:
+                  target_dir = root
+                  break
+
+          for item in os.listdir(target_dir):
+              s = os.path.join(target_dir, item)
+              d = os.path.join('.', item)
+              if os.path.exists(d):
+                  if os.path.isdir(d):
+                      shutil.rmtree(d)
+                  else:
+                      os.remove(d)
+              if os.path.isdir(s):
+                  shutil.copytree(s, d)
+              else:
+                  shutil.copy2(s, d)
+          "
 
       - name: Fix Build Configuration
         run: |
@@ -31,7 +52,7 @@ jobs:
 
           android {
             namespace = "com.html2apk.builder"
-            compileSdk = 34
+            compileSdk = 35
 
             defaultConfig {
               applicationId = "com.html2apk.builder"
@@ -78,7 +99,11 @@ jobs:
           dependencies {
             implementation("androidx.activity:activity-ktx:1.10.1")
             implementation("androidx.core:core-ktx:1.15.0")
-            implementation(files("libs/apksig-8.5.2.jar"))
+            if (file("libs/apksig-8.5.2.jar").exists()) {
+              implementation(files("libs/apksig-8.5.2.jar"))
+            } else {
+              implementation("com.android.tools.build:apksig:8.5.2")
+            }
           }
           EOF
 
@@ -91,10 +116,13 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v3
 
-      - name: Build APK
+      - name: Accept Android Licenses
+        run: yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
+
+      - name: Build Debug APK
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --stacktrace
+          ./gradlew :app:assembleDebug --no-daemon
 
       - name: Upload Output APK
         uses: actions/upload-artifact@v4
